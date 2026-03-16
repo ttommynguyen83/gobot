@@ -7,32 +7,45 @@
  * Required env vars:
  *   GOOGLE_CLIENT_ID
  *   GOOGLE_CLIENT_SECRET
- *   GOOGLE_REFRESH_TOKEN
+ *   GOOGLE_GMAIL_REFRESH_TOKEN    (for Gmail)
+ *   GOOGLE_CALENDAR_REFRESH_TOKEN (for Calendar)
+ *   GOOGLE_REFRESH_TOKEN          (fallback for both, legacy)
  */
 
-let cachedToken: { accessToken: string; expiresAt: number } | null = null;
+const tokenCache = new Map<string, { accessToken: string; expiresAt: number }>();
 
-export function isGoogleAuthAvailable(): boolean {
-  return !!(
-    process.env.GOOGLE_CLIENT_ID &&
-    process.env.GOOGLE_CLIENT_SECRET &&
-    process.env.GOOGLE_REFRESH_TOKEN
-  );
+export function isGoogleAuthAvailable(service?: "gmail" | "calendar"): boolean {
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return false;
+  if (service === "gmail") {
+    return !!(process.env.GOOGLE_GMAIL_REFRESH_TOKEN || process.env.GOOGLE_REFRESH_TOKEN);
+  }
+  if (service === "calendar") {
+    return !!(process.env.GOOGLE_CALENDAR_REFRESH_TOKEN || process.env.GOOGLE_REFRESH_TOKEN);
+  }
+  return !!(process.env.GOOGLE_GMAIL_REFRESH_TOKEN || process.env.GOOGLE_CALENDAR_REFRESH_TOKEN || process.env.GOOGLE_REFRESH_TOKEN);
 }
 
-export async function getGoogleAccessToken(): Promise<string> {
+export async function getGoogleAccessToken(service?: "gmail" | "calendar"): Promise<string> {
+  const cacheKey = service ?? "default";
+
   // Return cached token if still valid (with 60s buffer)
-  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
-    return cachedToken.accessToken;
+  const cached = tokenCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt - 60_000) {
+    return cached.accessToken;
   }
 
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
+  const refreshToken =
+    service === "gmail"
+      ? (process.env.GOOGLE_GMAIL_REFRESH_TOKEN || process.env.GOOGLE_REFRESH_TOKEN)
+      : service === "calendar"
+      ? (process.env.GOOGLE_CALENDAR_REFRESH_TOKEN || process.env.GOOGLE_REFRESH_TOKEN)
+      : process.env.GOOGLE_REFRESH_TOKEN;
 
   if (!clientId || !clientSecret || !refreshToken) {
     throw new Error(
-      "Missing Google OAuth env vars (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN)"
+      "Missing Google OAuth env vars (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and a refresh token)"
     );
   }
 
@@ -53,10 +66,11 @@ export async function getGoogleAccessToken(): Promise<string> {
   }
 
   const data = await response.json();
-  cachedToken = {
+  const entry = {
     accessToken: data.access_token,
     expiresAt: Date.now() + data.expires_in * 1000,
   };
+  tokenCache.set(cacheKey, entry);
 
-  return cachedToken.accessToken;
+  return entry.accessToken;
 }

@@ -17,11 +17,11 @@ const calendarSource: DataSource = {
   emoji: "📅",
 
   isAvailable(): boolean {
-    return isGoogleAuthAvailable();
+    return isGoogleAuthAvailable("calendar");
   },
 
   async fetch(): Promise<DataSourceResult> {
-    const token = await getGoogleAccessToken();
+    const token = await getGoogleAccessToken("calendar");
     const tz = process.env.USER_TIMEZONE || "UTC";
 
     // Calculate today's bounds in user's timezone

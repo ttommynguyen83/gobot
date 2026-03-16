@@ -73,11 +73,11 @@ async function buildAndSendBriefing(): Promise<void> {
     console.error(`  ❌ ${id}: ${error.message}`);
   }
 
-  // Build greeting
-  let briefing = `☀️ **GOOD MORNING ${userName.toUpperCase()}**\n_${dateStr}_\n\n`;
+  // Build greeting (HTML format for reliable link rendering)
+  let briefing = `☀️ <b>GOOD MORNING ${userName.toUpperCase()}</b>\n<i>${dateStr}</i>\n\n`;
 
   // Add each source's section in a stable order
-  const sourceOrder = ["calendar", "gmail", "notion-tasks", "grok-news", "goals"];
+  const sourceOrder = ["calendar", "gmail", "notion-tasks", "grok-news", "goals", "tldr-infosec"];
 
   for (const id of sourceOrder) {
     const entry = results.get(id);
@@ -88,7 +88,7 @@ async function buildAndSendBriefing(): Promise<void> {
 
     const count =
       result.meta?.count !== undefined ? ` (${result.meta.count})` : "";
-    briefing += `${source.emoji} **${source.name.toUpperCase()}**${count}\n`;
+    briefing += `${source.emoji} <b>${source.name.toUpperCase()}</b>${count}\n`;
     briefing += result.lines.join("\n");
     briefing += "\n\n";
   }
@@ -100,17 +100,18 @@ async function buildAndSendBriefing(): Promise<void> {
 
     const count =
       result.meta?.count !== undefined ? ` (${result.meta.count})` : "";
-    briefing += `${source.emoji} **${source.name.toUpperCase()}**${count}\n`;
+    briefing += `${source.emoji} <b>${source.name.toUpperCase()}</b>${count}\n`;
     briefing += result.lines.join("\n");
     briefing += "\n\n";
   }
 
-  briefing += "---\n_Reply to chat with me_";
+  briefing += "---\n<i>Reply to chat with me</i>";
 
-  // Send briefing
+  // Send briefing (HTML mode, skip sanitizer to preserve <a> links)
   console.log("📤 Sending morning briefing...");
   const sent = await sendTelegramMessage(BOT_TOKEN, CHAT_ID, briefing, {
-    parseMode: "Markdown",
+    parseMode: "HTML",
+    skipSanitize: true,
   });
   if (sent) console.log("✅ Briefing sent!");
 }

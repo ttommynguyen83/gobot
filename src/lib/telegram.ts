@@ -54,13 +54,15 @@ export async function sendTelegramMessage(
   options?: {
     parseMode?: "Markdown" | "HTML";
     buttons?: { text: string; callback_data: string }[][];
+    skipSanitize?: boolean;
   }
 ): Promise<boolean> {
   const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
 
+  const shouldSanitize = options?.parseMode && !options?.skipSanitize;
   const body: Record<string, unknown> = {
     chat_id: chatId,
-    text: options?.parseMode ? sanitizeForTelegram(message) : message,
+    text: shouldSanitize ? sanitizeForTelegram(message) : message,
   };
 
   if (options?.parseMode) {

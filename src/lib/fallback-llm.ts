@@ -2,8 +2,9 @@
  * Go - Fallback LLM Chain
  *
  * When Claude Code auth fails or times out, fall back to:
- * 1. OpenRouter (cloud - any model) — skipped if FALLBACK_OFFLINE_ONLY=true
- * 2. Ollama (local)
+ * 1. Gemini (direct API) — used if GEMINI_API_KEY is set
+ * 2. OpenRouter (cloud - any model) — skipped if FALLBACK_OFFLINE_ONLY=true
+ * 3. Ollama (local)
  *
  * This ensures the bot always responds, even during outages.
  *
@@ -17,8 +18,11 @@ const OPENROUTER_MODEL = () =>
 const OLLAMA_MODEL = () => process.env.OLLAMA_MODEL || "qwen3-coder";
 const FALLBACK_OFFLINE_ONLY = () =>
   process.env.FALLBACK_OFFLINE_ONLY === "true";
+const GEMINI_API_KEY = () => process.env.GEMINI_API_KEY || "";
+const GEMINI_FALLBACK_MODEL = () =>
+  process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash";
 
-export type FallbackSource = "openrouter" | "ollama" | "none";
+export type FallbackSource = "gemini" | "openrouter" | "ollama" | "none";
 
 export interface FallbackResult {
   text: string;
@@ -44,7 +48,38 @@ export async function callFallbackLLM(prompt: string): Promise<string> {
 export async function callFallbackLLMWithSource(
   prompt: string
 ): Promise<FallbackResult> {
-  // Tier 1: OpenRouter (cloud) — skip if FALLBACK_OFFLINE_ONLY is set
+  // Tier 1: Gemini direct API — fast, free with existing key
+  if (GEMINI_API_KEY() && !FALLBACK_OFFLINE_ONLY()) {
+    try {
+      console.log(`🔄 Fallback: trying Gemini (${GEMINI_FALLBACK_MODEL()})...`);
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_FALLBACK_MODEL()}:generateContent?key=${GEMINI_API_KEY()}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { maxOutputTokens: 2048 },
+          }),
+        }
+      );
+
+      if (response.ok) {
+        const data = (await response.json()) as any;
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        if (text) {
+          console.log(`✅ Gemini responded (${GEMINI_FALLBACK_MODEL()})`);
+          return { text, source: "gemini" };
+        }
+      } else {
+        console.error(`❌ Gemini error: ${response.status} ${await response.text()}`);
+      }
+    } catch (err) {
+      console.error("❌ Gemini failed:", err);
+    }
+  }
+
+  // Tier 2: OpenRouter (cloud) — skip if FALLBACK_OFFLINE_ONLY is set
   if (OPENROUTER_API_KEY() && !FALLBACK_OFFLINE_ONLY()) {
     try {
       console.log(
@@ -88,7 +123,7 @@ export async function callFallbackLLMWithSource(
     console.log("⏭️ Skipping OpenRouter (FALLBACK_OFFLINE_ONLY=true)");
   }
 
-  // Tier 2: Ollama (local)
+  // Tier 3: Ollama (local)
   try {
     console.log(`🔄 Fallback: trying Ollama (${OLLAMA_MODEL()})...`);
     const response = await fetch("http://localhost:11434/api/chat", {

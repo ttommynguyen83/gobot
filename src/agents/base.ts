@@ -21,11 +21,10 @@ export interface AgentConfig {
 // Default topic-to-agent mapping. Update these with your Telegram forum topic IDs.
 // Find topic IDs by sending a message in each topic and checking the bot logs.
 export const topicAgentMap: Record<number, string> = {
-  // Example:
-  // 3: "research",
-  // 4: "content",
-  // 5: "finance",
-  // 6: "strategy",
+  2: "research",
+  10: "content",
+  13: "finance",
+  16: "strategy",
 };
 
 export function getAgentByTopicId(topicId: number): string | undefined {

@@ -55,6 +55,22 @@ export function isClaudeErrorResponse(text: string): boolean {
     "billing",
     "insufficient_quota",
     "payment_required",
+    // Claude Pro usage limit patterns
+    "usage limit",
+    "Usage limit",
+    "Claude.ai usage",
+    "message limit",
+    "hourly limit",
+    "daily limit",
+    "You've hit your limit",
+    "You've reached",
+    "You have reached",
+    "limit reached",
+    "limit exceeded",
+    "Claude is at capacity",
+    "Please upgrade",
+    "try again later",
+    "Try again in",
   ];
   return errorPatterns.some((p) => text.includes(p));
 }
@@ -135,16 +151,20 @@ export async function callClaude(options: ClaudeOptions): Promise<ClaudeResult> 
   }, timeoutMs);
 
   try {
-    const output = await new Response(proc.stdout).text();
+    const [output, stderrOutput] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
     clearTimeout(timeoutId);
 
     if (timedOut) {
       return { text: "", isError: true };
     }
 
-    // Check for errors
-    if (isClaudeErrorResponse(output)) {
-      return { text: output, isError: true };
+    // Check stdout and stderr for errors (usage limits often appear on stderr)
+    const combined = output + stderrOutput;
+    if (isClaudeErrorResponse(combined)) {
+      return { text: combined.trim(), isError: true };
     }
 
     // Parse JSON output format

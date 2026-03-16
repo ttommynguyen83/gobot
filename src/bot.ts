@@ -85,7 +85,7 @@ import {
 } from "./lib/agent-session";
 
 // Model Router (UX-only on Mac — controls progress updates, not model selection)
-import { classifyComplexity } from "./lib/model-router";
+import { classifyComplexity, isHeavyTask } from "./lib/model-router";
 
 // Agents
 import {
@@ -110,6 +110,12 @@ const ALLOWED_USER_ID = process.env.TELEGRAM_USER_ID;
 const PROJECT_ROOT = process.cwd();
 const CLAUDE_PATH = process.env.CLAUDE_PATH || "claude";
 const TIMEZONE = process.env.USER_TIMEZONE || "UTC";
+const FORCE_GEMINI_FILE = join(PROJECT_ROOT, ".force_gemini");
+
+/** Returns true if manual Gemini override is active (file exists or env var set). */
+function isGeminiForced(): boolean {
+  return existsSync(FORCE_GEMINI_FILE) || process.env.FORCE_GEMINI === "true";
+}
 const HEALTH_PORT = parseInt(process.env.HEALTH_PORT || "3000", 10);
 const GATEWAY_SECRET = process.env.GATEWAY_SECRET || "";
 
@@ -140,6 +146,46 @@ let sessionState: SessionState = {
   sessionId: null,
   pendingFiles: [],
 };
+
+// ---------------------------------------------------------------------------
+// Token Watch — pending confirmation state
+// ---------------------------------------------------------------------------
+
+interface PendingConfirmation {
+  resolve: (confirmed: boolean) => void;
+  timeoutId: ReturnType<typeof setTimeout>;
+}
+
+/** Keyed by a unique confirm ID embedded in the callback data */
+const pendingConfirmations = new Map<string, PendingConfirmation>();
+
+/**
+ * Send an inline-button confirmation and wait for the user to accept or cancel.
+ * Automatically rejects after 2 minutes if no response.
+ */
+async function askConfirmation(
+  ctx: Context,
+  chatId: string,
+  message: string
+): Promise<boolean> {
+  const confirmId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const keyboard = new InlineKeyboard()
+    .text("✅ Yes, proceed", `confirm:yes:${confirmId}`)
+    .text("❌ Cancel", `confirm:no:${confirmId}`);
+
+  await ctx.api
+    .sendMessage(chatId, message, { reply_markup: keyboard, parse_mode: "Markdown" })
+    .catch(() => {});
+
+  return new Promise<boolean>((resolve) => {
+    const timeoutId = setTimeout(() => {
+      pendingConfirmations.delete(confirmId);
+      resolve(false); // auto-cancel on timeout
+    }, 120_000);
+
+    pendingConfirmations.set(confirmId, { resolve, timeoutId });
+  });
+}
 
 async function loadSessionState(): Promise<void> {
   try {
@@ -985,6 +1031,26 @@ async function handleCallbackQuery(ctx: Context): Promise<void> {
     return;
   }
 
+  // ----- Token watch confirmation -----
+  if (data.startsWith("confirm:")) {
+    const parts = data.split(":");  // confirm:yes:<id> or confirm:no:<id>
+    const choice = parts[1];        // "yes" or "no"
+    const confirmId = parts[2];
+    const pending = pendingConfirmations.get(confirmId);
+    if (pending) {
+      clearTimeout(pending.timeoutId);
+      pendingConfirmations.delete(confirmId);
+      const confirmed = choice === "yes";
+      await ctx
+        .editMessageText(confirmed ? "✅ Proceeding..." : "❌ Task cancelled.")
+        .catch(() => {});
+      pending.resolve(confirmed);
+    } else {
+      await ctx.editMessageText("⏱ Confirmation expired.").catch(() => {});
+    }
+    return;
+  }
+
   if (!data.startsWith("atask:")) return;
 
   const result = await handleTaskCallback(data);
@@ -1111,7 +1177,7 @@ async function handleCallbackQuery(ctx: Context): Promise<void> {
         prompt: `User responded: ${result.choice}`,
         outputFormat: "json",
         resumeSessionId: task.session_id,
-        timeoutMs: 1_800_000,
+        timeoutMs: 120_000, // 2 minutes
         cwd: PROJECT_ROOT,
       });
 
@@ -1176,6 +1242,12 @@ async function callClaude(
   agentName: string = "general",
   topicId?: number
 ): Promise<string> {
+  // Manual override: skip Claude entirely and go straight to Gemini
+  if (isGeminiForced()) {
+    console.log("⚡ Gemini forced mode active — skipping Claude");
+    return callFallbackLLM(userMessage);
+  }
+
   const agentConfig = getAgentConfig(agentName);
   const userProfile = await getUserProfile();
 
@@ -1259,7 +1331,7 @@ Example: [ASSET_DESC: Birthday invitation with pink bunny holding a cupcake | bi
     outputFormat: "json",
     ...(agentConfig?.allowedTools ? { allowedTools: agentConfig.allowedTools } : {}),
     resumeSessionId: sessionState.sessionId || undefined,
-    timeoutMs: 1_800_000, // 30 minutes
+    timeoutMs: 120_000, // 2 minutes — fall back fast if Claude hangs
     cwd: PROJECT_ROOT,
   });
 
@@ -1277,6 +1349,7 @@ Example: [ASSET_DESC: Birthday invitation with pink bunny holding a cupcake | bi
     });
 
     try {
+      await bot.api.sendMessage(chatId, "⚡ Switching to Gemini...");
       const fallbackResponse = await callFallbackLLM(userMessage);
       return fallbackResponse;
     } catch (fallbackError) {
@@ -1300,6 +1373,24 @@ async function callClaudeAndReply(
   agentName: string,
   topicId?: number
 ): Promise<void> {
+  // Token watch: ask confirmation before running heavy/bulk tasks
+  if (isHeavyTask(userMessage)) {
+    const preview = userMessage.length > 120
+      ? userMessage.substring(0, 120).trimEnd() + "…"
+      : userMessage;
+    const confirmed = await askConfirmation(
+      ctx,
+      chatId,
+      `⚠️ *Heavy task detected*\n\n_"${preview}"_\n\nThis may use a large number of tokens. Proceed?`
+    );
+    if (!confirmed) {
+      await ctx.api
+        .sendMessage(chatId, "❌ Task cancelled.")
+        .catch(() => {});
+      return;
+    }
+  }
+
   const typing = createTypingIndicator(ctx);
   typing.start();
 
@@ -1368,6 +1459,12 @@ async function callClaudeWithProgress(
   agentName: string,
   topicId?: number
 ): Promise<string> {
+  // Manual override: skip Claude entirely and go straight to Gemini
+  if (isGeminiForced()) {
+    console.log("⚡ Gemini forced mode active — skipping Claude");
+    return callFallbackLLM(userMessage);
+  }
+
   const agentConfig = getAgentConfig(agentName);
   const userProfile = await getUserProfile();
   const memoryCtx = await getMemoryContext();
@@ -1447,7 +1544,7 @@ Example: [ASSET_DESC: Birthday invitation with pink bunny holding a cupcake | bi
     prompt: fullPrompt,
     ...(agentConfig?.allowedTools ? { allowedTools: agentConfig.allowedTools } : {}),
     resumeSessionId: sessionState.sessionId || undefined,
-    timeoutMs: 1_800_000,
+    timeoutMs: 120_000, // 2 minutes
     cwd: PROJECT_ROOT,
     onToolStart: (toolName) => {
       updateProgress(toolName);
@@ -1484,6 +1581,7 @@ Example: [ASSET_DESC: Birthday invitation with pink bunny holding a cupcake | bi
     });
 
     try {
+      await bot.api.sendMessage(chatId, "⚡ Switching to Gemini...");
       const fallbackResponse = await callFallbackLLM(userMessage);
       return fallbackResponse;
     } catch (fallbackError) {

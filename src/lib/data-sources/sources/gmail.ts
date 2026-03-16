@@ -17,11 +17,11 @@ const gmailSource: DataSource = {
   emoji: "📧",
 
   isAvailable(): boolean {
-    return isGoogleAuthAvailable();
+    return isGoogleAuthAvailable("gmail");
   },
 
   async fetch(): Promise<DataSourceResult> {
-    const token = await getGoogleAccessToken();
+    const token = await getGoogleAccessToken("gmail");
 
     // Fetch unread messages (max 10 for summary)
     const response = await fetch(

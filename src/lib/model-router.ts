@@ -44,6 +44,35 @@ const SIMPLE_PATTERNS = [
   /^remind me/i,
 ];
 
+// Patterns that indicate heavy/bulk tasks requiring user confirmation
+export const HEAVY_TASK_PATTERNS = [
+  // Bulk operations on "all" items
+  /\b(summarize|analyze|process|go through|scan|read|check|fetch|get|list|pull)\b.{0,30}\ball\b/i,
+  /\ball\b.{0,30}\b(emails?|messages?|tasks?|documents?|files?|conversations?|threads?)\b/i,
+  // Explicit bulk/exhaustive language
+  /\b(every|each)\b.{0,30}\b(email|message|task|document|file)\b/i,
+  /\b(comprehensive|exhaustive|thorough|complete|full)\b.{0,30}\b(report|analysis|summary|review|audit)\b/i,
+  /\b(write|draft|generate|create)\b.{0,30}\b(long|detailed|comprehensive|thorough|full|complete)\b/i,
+  // Multi-step workflows
+  /\b(and then|after that|then also|also check|also search|also look)\b.{0,30}/i,
+  // Time-range bulk pulls
+  /\b(last|past)\s+(week|month|year|30 days?|7 days?)\b.{0,40}\b(email|message|task|data)\b/i,
+  // Specific costly tasks
+  /\bsummarize.{0,30}\b(inbox|all|every|my emails?|my messages?)\b/i,
+  /\bdownload\b|\bscrape\b|\bcrawl\b/i,
+  /\b(build|create|generate)\b.{0,30}\b(database|dataset|spreadsheet|report|dashboard)\b/i,
+];
+
+/**
+ * Returns true if the message appears to be a bulk/expensive task
+ * that could consume many tokens and should be confirmed first.
+ */
+export function isHeavyTask(message: string): boolean {
+  // Very long messages often indicate complex multi-part requests
+  if (message.length > 600) return true;
+  return HEAVY_TASK_PATTERNS.some((p) => p.test(message));
+}
+
 // Patterns that indicate complex requests (→ Opus)
 const COMPLEX_PATTERNS = [
   /\b(analyze|analysis|evaluate|compare|contrast)\b/i,
