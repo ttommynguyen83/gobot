@@ -1510,6 +1510,103 @@ const server = Bun.serve({
       }
     }
 
+    // ----------------------------------------------------------------
+    // ElevenLabs Custom LLM endpoint — GoBot as the phone call brain
+    // ElevenLabs sends caller's transcribed speech here (OpenAI format)
+    // GoBot queries delivery_projects + calls Anthropic → returns answer
+    // Configure in ElevenLabs: Agent → LLM → Custom LLM → this URL
+    // ----------------------------------------------------------------
+    if (url.pathname === "/call-llm" && req.method === "POST") {
+      try {
+        const body = await req.json() as {
+          messages: { role: string; content: string }[];
+        };
+
+        const apiKey = process.env.ANTHROPIC_API_KEY;
+        if (!apiKey) {
+          return new Response(
+            JSON.stringify({ error: "ANTHROPIC_API_KEY not set" }),
+            { status: 503, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          );
+        }
+
+        // Fetch active delivery projects from Supabase
+        let deliveryContext = "";
+        try {
+          const { data } = await supabase.supabaseAdmin
+            .from("delivery_projects")
+            .select("project_name,delivery_date,delivery_location,gate_access,contact_person,contact_phone,notes,status")
+            .neq("status", "cancelled")
+            .order("delivery_date", { ascending: true });
+
+          if (data && data.length > 0) {
+            deliveryContext = "\n\n## DELIVERY PROJECTS\n" + data.map((p: any) => {
+              const date = p.delivery_date
+                ? new Date(p.delivery_date).toLocaleString("en-US", { timeZone: process.env.USER_TIMEZONE || "UTC", dateStyle: "full", timeStyle: "short" })
+                : "TBD";
+              return [
+                `Project: ${p.project_name}`,
+                `Status: ${p.status}`,
+                `Date: ${date}`,
+                p.delivery_location ? `Location: ${p.delivery_location}` : null,
+                p.gate_access ? `Gate/Access: ${p.gate_access}` : null,
+                p.contact_person ? `Contact: ${p.contact_person}` : null,
+                p.contact_phone ? `Phone: ${p.contact_phone}` : null,
+                p.notes ? `Notes: ${p.notes}` : null,
+              ].filter(Boolean).join("\n");
+            }).join("\n\n");
+          }
+        } catch (err: any) {
+          console.error("call-llm: failed to fetch delivery projects:", err.message);
+        }
+
+        const systemPrompt = `You are a friendly, professional phone assistant for a delivery coordination service.
+Your job is to help delivery drivers and logistics contacts who call in.
+
+Speak naturally and conversationally — this is a phone call.
+Keep responses concise (2-4 sentences max). Do not use bullet points or markdown.
+If you don't have the specific information requested, say so politely and suggest they contact the team directly.
+${deliveryContext}`;
+
+        const { default: Anthropic } = await import("@anthropic-ai/sdk");
+        const client = new Anthropic({ apiKey });
+
+        const response = await client.messages.create({
+          model: "claude-haiku-4-5-20251001", // Fast model for real-time phone conversation
+          max_tokens: 300,
+          system: systemPrompt,
+          messages: body.messages
+            .filter((m) => m.role === "user" || m.role === "assistant")
+            .map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+        });
+
+        const text = response.content
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join(" ");
+
+        // Return OpenAI-compatible format (what ElevenLabs expects)
+        return new Response(
+          JSON.stringify({
+            id: `call-${Date.now()}`,
+            object: "chat.completion",
+            choices: [{
+              index: 0,
+              message: { role: "assistant", content: text },
+              finish_reason: "stop",
+            }],
+          }),
+          { headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      } catch (error: any) {
+        console.error("call-llm error:", error);
+        return new Response(
+          JSON.stringify({ error: error.message }),
+          { status: 500, headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      }
+    }
+
     // GitHub auto-deploy webhook
     if (url.pathname === "/deploy" && req.method === "POST") {
       if (!DEPLOY_SECRET) {

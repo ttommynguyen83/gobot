@@ -142,6 +142,33 @@ CREATE INDEX IF NOT EXISTS idx_assets_file_type ON assets (file_type);
 CREATE INDEX IF NOT EXISTS idx_assets_created_at ON assets (created_at DESC);
 
 -- ============================================================
+-- Delivery Projects (Phone agent knowledge base)
+-- ============================================================
+-- Managed via Telegram: "add delivery", "update delivery", "list deliveries"
+-- Read by the /call-llm endpoint during inbound phone calls.
+
+CREATE TABLE IF NOT EXISTS delivery_projects (
+  id BIGSERIAL PRIMARY KEY,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  project_name TEXT NOT NULL,
+  delivery_date TIMESTAMPTZ,
+  delivery_location TEXT,
+  gate_access TEXT,
+  contact_person TEXT,
+  contact_phone TEXT,
+  notes TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_projects_status ON delivery_projects (status);
+CREATE INDEX IF NOT EXISTS idx_delivery_projects_date ON delivery_projects (delivery_date);
+
+ALTER TABLE delivery_projects ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Service role full access" ON delivery_projects
+  FOR ALL USING (auth.role() = 'service_role');
+
+-- ============================================================
 -- ROW LEVEL SECURITY (Optional but recommended)
 -- ============================================================
 

@@ -57,6 +57,7 @@ import { textToSpeech, initiatePhoneCall, isVoiceEnabled, isCallEnabled, waitFor
 import { transcribeAudio, isTranscriptionEnabled } from "./lib/transcribe";
 import {
   saveMessage,
+  getSupabase,
   getConversationContext,
   searchMessages,
   getRecentMessages,
@@ -446,6 +447,91 @@ async function handleTextMessage(ctx: Context): Promise<void> {
     await ctx.reply(`**Stored Facts:**\n${facts}`, { parse_mode: "Markdown" }).catch(() =>
       ctx.reply(`Stored Facts:\n${facts}`)
     );
+    return;
+  }
+
+  // ---- Delivery project management (/delivery commands) ----
+  if (lowerText === "/deliveries" || lowerText === "deliveries" || lowerText === "list deliveries") {
+    const sb = getSupabase();
+    if (!sb) { await ctx.reply("Supabase not configured."); return; }
+    const { data } = await sb.from("delivery_projects").select("*").neq("status", "cancelled").order("delivery_date", { ascending: true });
+    if (!data?.length) { await ctx.reply("No active delivery projects."); return; }
+    const lines = data.map((p: any) => {
+      const date = p.delivery_date ? new Date(p.delivery_date).toLocaleString("en-US", { timeZone: TIMEZONE, dateStyle: "medium", timeStyle: "short" }) : "TBD";
+      return `📦 *${p.project_name}* [${p.status}]\n  📅 ${date}\n  📍 ${p.delivery_location || "TBD"}${p.gate_access ? `\n  🚪 ${p.gate_access}` : ""}${p.notes ? `\n  📝 ${p.notes}` : ""}`;
+    }).join("\n\n");
+    await ctx.reply(`*Active Deliveries:*\n\n${lines}`, { parse_mode: "Markdown" }).catch(() => ctx.reply(lines));
+    return;
+  }
+
+  if (lowerText.startsWith("/delivery add ") || lowerText.startsWith("add delivery ")) {
+    const sb = getSupabase();
+    if (!sb) { await ctx.reply("Supabase not configured."); return; }
+    // Pass to Claude to parse natural language — e.g. "add delivery Project Alpha, April 2, Gate B, 9am"
+    const details = text.replace(/^(\/delivery add|add delivery)\s+/i, "");
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) { await ctx.reply("Anthropic API key not set."); return; }
+    const { default: Anthropic } = await import("@anthropic-ai/sdk");
+    const client = new Anthropic({ apiKey });
+    const parse = await client.messages.create({
+      model: "claude-haiku-4-5-20251001",
+      max_tokens: 300,
+      system: `Extract delivery project details from the user's message and return ONLY valid JSON with these fields (omit missing ones):
+{"project_name":"","delivery_date":"ISO8601 or null","delivery_location":"","gate_access":"","contact_person":"","contact_phone":"","notes":"","status":"pending"}
+Today is ${new Date().toISOString()}. Return ONLY the JSON, no explanation.`,
+      messages: [{ role: "user", content: details }],
+    });
+    try {
+      const json = JSON.parse((parse.content[0] as any).text.trim());
+      const { error } = await sb.from("delivery_projects").insert(json);
+      if (error) throw error;
+      await ctx.reply(`✅ Delivery project *${json.project_name}* added.`, { parse_mode: "Markdown" });
+    } catch (e: any) {
+      await ctx.reply(`❌ Failed to add delivery: ${e.message}`);
+    }
+    return;
+  }
+
+  if (lowerText.startsWith("/delivery update ") || lowerText.startsWith("update delivery ")) {
+    const sb = getSupabase();
+    if (!sb) { await ctx.reply("Supabase not configured."); return; }
+    const details = text.replace(/^(\/delivery update|update delivery)\s+/i, "");
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) { await ctx.reply("Anthropic API key not set."); return; }
+    const { default: Anthropic } = await import("@anthropic-ai/sdk");
+    const client = new Anthropic({ apiKey });
+    // First fetch existing projects so Claude knows which one to update
+    const { data: existing } = await sb.from("delivery_projects").select("id,project_name,status").neq("status", "cancelled");
+    const existingList = (existing || []).map((p: any) => `ID ${p.id}: ${p.project_name} [${p.status}]`).join("\n");
+    const parse = await client.messages.create({
+      model: "claude-haiku-4-5-20251001",
+      max_tokens: 300,
+      system: `You help update a delivery project record. Existing projects:\n${existingList}\n\nFrom the user's message, identify which project to update (by ID) and what fields to change.
+Return ONLY valid JSON: {"id": <number>, "updates": {"field": "value", ...}}
+Fields: project_name, delivery_date (ISO8601), delivery_location, gate_access, contact_person, contact_phone, notes, status (pending/confirmed/completed/cancelled)
+Today is ${new Date().toISOString()}. Return ONLY the JSON.`,
+      messages: [{ role: "user", content: details }],
+    });
+    try {
+      const { id, updates } = JSON.parse((parse.content[0] as any).text.trim());
+      const { error } = await sb.from("delivery_projects").update({ ...updates, updated_at: new Date().toISOString() }).eq("id", id);
+      if (error) throw error;
+      await ctx.reply(`✅ Delivery project updated.`);
+    } catch (e: any) {
+      await ctx.reply(`❌ Failed to update: ${e.message}`);
+    }
+    return;
+  }
+
+  if (lowerText.startsWith("/delivery done ") || lowerText.startsWith("complete delivery ")) {
+    const sb = getSupabase();
+    if (!sb) { await ctx.reply("Supabase not configured."); return; }
+    const name = text.replace(/^(\/delivery done|complete delivery)\s+/i, "").trim();
+    const { data, error } = await sb.from("delivery_projects")
+      .update({ status: "completed", updated_at: new Date().toISOString() })
+      .ilike("project_name", `%${name}%`).select("project_name");
+    if (error || !data?.length) { await ctx.reply(`❌ Project "${name}" not found.`); return; }
+    await ctx.reply(`✅ *${data[0].project_name}* marked as completed.`, { parse_mode: "Markdown" });
     return;
   }
 
